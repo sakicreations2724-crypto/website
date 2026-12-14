@@ -1,0 +1,43 @@
+# SAKI boutique
+
+Responsive SAKI storefront with the supplied intro video and logo, a Node/Express API, MongoDB models, bcrypt based admin login, Cloudinary upload endpoints, and WhatsApp order handoff.
+
+## Start locally
+
+1. Install Node.js 20 or newer.
+2. Copy `.env.example` to `.env`. For the local preview, you can leave MongoDB and Cloudinary settings blank; the API then uses a small JSON development store at `server/data.json`.
+3. Run `npm install`, then `npm run dev`.
+4. Open `http://localhost:5173`. The intro runs on each full page load or refresh and does not replay during internal navigation; it uses `public/SAKI brand intro (2).mp4`.
+5. Development admin access: `admin@1113` / `admin1234`. Change `ADMIN_PASSWORD` and `JWT_SECRET` before production. The password is bcrypt hashed on the server and is never sent to the client.
+
+## Connect services
+
+### Where the files live
+
+```text
+.env                         Your local private settings (create from .env.example)
+.env.example                 Safe template; no real credentials
+server/
+  config/env.js              Loads and validates environment settings
+  database/
+    connection.js            MongoDB connection
+    models.js                MongoDB collections and schemas
+  services/cloudinary.js     Cloudinary setup and image operations
+  index.js                   Express API and routes
+```
+
+The real `.env` file belongs in the project root and is ignored by Git. Copy `.env.example` to `.env` and add your values there. Do not put credentials into `server/config`, frontend files, or any `VITE_` variable.
+
+### MongoDB
+
+Create a MongoDB Atlas database and paste its connection string into `MONGODB_URI` in `.env`. On startup the server creates the SAKI collections, inserts starter catalog items when the catalog is empty, and creates the first admin if no account exists for `ADMIN_EMAIL`. The admin can change the password later in the panel’s Settings tab.
+
+### Cloudinary
+
+Copy the Cloud Name, API Key, and API Secret from the Cloudinary Console into the three `CLOUDINARY_*` fields in `.env`. The admin Product Images section uses Cloudinary to upload and remove product images. Keep the API Secret on the server only.
+
+### Deployment
+
+Serve the Vite build through Express (`npm run build`, then `npm start`). Add the same settings as private environment variables in your hosting provider’s dashboard; do not upload `.env`. Set `NODE_ENV=production`, `MONGODB_URI`, `ADMIN_EMAIL`, a new `ADMIN_PASSWORD`, a long random `JWT_SECRET`, and all three Cloudinary values. Production admin cookies are secure, HTTP-only, and SameSite strict. The admin Connections tab shows whether the database is connected and Cloudinary credentials are present.
+
+The project retains your previous `SAKI brand intro.mp4` as a backup. The landing page uses your replacement video, `public/SAKI brand intro (2).mp4`.
