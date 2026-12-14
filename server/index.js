@@ -65,6 +65,7 @@ let store = {
   admins: [],
   categories: [],
   hamperItems: [],
+    catalogSeeded: false,
   mediaDeletionQueue: [],
   contactSettings: { ...DEFAULT_CONTACT_SETTINGS },
 };
@@ -145,6 +146,7 @@ async function boot() {
         admins: [],
         categories: [],
         hamperItems: [],
+        catalogSeeded: false,
         mediaDeletionQueue: [],
         contactSettings: { ...DEFAULT_CONTACT_SETTINGS },
       };
@@ -166,11 +168,12 @@ async function boot() {
           "Build Your Own Hamper",
         ].includes(p.name),
     );
-    for (const item of catalog)
-      if (
-        !store.products.some((p) => p.catalogId === item.id || p.id === item.id)
-      )
-        store.products.push({ ...item, catalogId: item.id });
+    if (!store.catalogSeeded) {
+      if (!store.products.length)
+        for (const item of catalog)
+          store.products.push({ ...item, catalogId: item.id });
+      store.catalogSeeded = true;
+    }
     const savedCategories = store.categories || [];
     const savedCategoriesByName = new Map(
       savedCategories.map((category) => [category.name, category]),
@@ -239,6 +242,11 @@ function productMedia(product) {
 }
 function mediaKey(media) {
   return media?.publicId || media?.url || "";
+}
+function mediaMatches(image, requested) {
+  return requested.publicId
+    ? image.publicId === requested.publicId
+    : image.url === requested.url;
 }
 async function mediaIsReferenced(media) {
   if (!media?.publicId && !media?.url) return false;
@@ -847,19 +855,11 @@ app.delete(
         if (!product)
           return res.status(404).json({ message: "Product not found." });
         const current = productMedia(product);
-        const removed = current.find(
-          (image) =>
-            (requested.publicId && image.publicId === requested.publicId) ||
-            (requested.url && image.url === requested.url),
-        );
+        const removed = current.find((image) => mediaMatches(image, requested));
         if (!removed)
           return res.status(404).json({ message: "Product image not found." });
         const images = (product.images || []).filter(
-          (image) =>
-            !(
-              (requested.publicId && image.publicId === requested.publicId) ||
-              (requested.url && image.url === requested.url)
-            ),
+          (image) => !mediaMatches(image, requested),
         );
         const image =
           product.image === removed.url
@@ -879,19 +879,11 @@ app.delete(
       if (!product)
         return res.status(404).json({ message: "Product not found." });
       const current = productMedia(product);
-      const removed = current.find(
-        (image) =>
-          (requested.publicId && image.publicId === requested.publicId) ||
-          (requested.url && image.url === requested.url),
-      );
+      const removed = current.find((image) => mediaMatches(image, requested));
       if (!removed)
         return res.status(404).json({ message: "Product image not found." });
       product.images = (product.images || []).filter(
-        (image) =>
-          !(
-            (requested.publicId && image.publicId === requested.publicId) ||
-            (requested.url && image.url === requested.url)
-          ),
+        (image) => !mediaMatches(image, requested),
       );
       if (product.image === removed.url)
         product.image = product.images[0]?.url || "";
