@@ -7,6 +7,7 @@ import ResourceManager from "./components/ResourceManager.jsx";
 import PasswordForm from "./components/PasswordForm.jsx";
 import ConnectionsPanel from "./components/ConnectionsPanel.jsx";
 import CollectionManager from "./components/CollectionManager.jsx";
+import ContactSettingsForm from "./components/ContactSettingsForm.jsx";
 
 function Admin() {
   const { categories, setCategories, setProducts: setShopProducts } = useShop();
@@ -76,6 +77,7 @@ function Admin() {
     body.featured = f.get("featured") === "on";
     body.pricePending = f.get("pricePending") === "on" || body.price <= 0;
     body.image = String(body.image || "").trim();
+    let uploadedAsset;
     try {
       if (selectedProductImage) {
         const uploadForm = new FormData();
@@ -87,6 +89,7 @@ function Admin() {
         const uploaded = await upload.json();
         if (!upload.ok)
           throw Error(uploaded.message || "Product image upload failed.");
+        uploadedAsset = uploaded;
         body.image = uploaded.url;
         body.images = [
           { url: uploaded.url, publicId: uploaded.publicId || "" },
@@ -97,7 +100,7 @@ function Admin() {
       } else if (!body.image && editing?.image) {
         body.image = editing.image;
       }
-      if (!body.image)
+      if (!body.image && !editing)
         throw Error("Choose a product image or enter an image URL.");
       if (!body.images && (!editing || body.image !== editing.image)) {
         body.images = [
@@ -122,8 +125,14 @@ function Admin() {
         setEditing(null);
         setSelectedProductImage(null);
         load();
-      } else alert((await r.json()).message || "Could not save product");
+      } else throw Error((await r.json()).message || "Could not save product");
     } catch (error) {
+      if (uploadedAsset)
+        await fetch("/api/admin/upload", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(uploadedAsset),
+        }).catch(() => {});
       alert(error.message || "Server unavailable");
     }
   }
@@ -237,7 +246,7 @@ function Admin() {
               )
               .map((p) => (
                 <div key={p.id || p._id}>
-                  <img src={p.image} />
+                  {p.image ? <img src={p.image} alt="" /> : <span>No image</span>}
                   <b>{p.name}</b>
                   <span>{p.category}</span>
                   <span>
@@ -259,9 +268,16 @@ function Admin() {
                   <button
                     onClick={async () => {
                       if (confirm(`Delete ${p.name}?`)) {
-                        await fetch(`/api/admin/products/${p.id || p._id}`, {
+                        const response = await fetch(`/api/admin/products/${p.id || p._id}`, {
                           method: "DELETE",
                         });
+                        const result = await response.json();
+                        if (!response.ok) {
+                          alert(result.message || "Could not delete product.");
+                          return;
+                        }
+                        if (result.cleanupWarnings?.length)
+                          alert("The product was removed. Cloudinary cleanup is queued and will retry automatically.");
                         load();
                       }
                     }}
@@ -284,7 +300,10 @@ function Admin() {
       ) : tab === "Connections" ? (
         <ConnectionsPanel />
       ) : tab === "Settings" ? (
-        <PasswordForm />
+        <div className="admin-settings-grid">
+          <PasswordForm />
+          <ContactSettingsForm />
+        </div>
       ) : tab === "Categories" ? (
         <CollectionManager onSaved={loadCategories} />
       ) : tab === "Hampers" ? (

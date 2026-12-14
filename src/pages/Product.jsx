@@ -30,8 +30,10 @@ function Product() {
       <div className="detail-image">
         {p.images?.length > 1 ? (
           <ProductGallery images={p.images} name={p.name} />
-        ) : (
+        ) : p.image ? (
           <img src={p.image} alt={p.name} />
+        ) : (
+          <div className="product-image-empty">Image not added</div>
         )}
       </div>
       <div className="detail-copy">

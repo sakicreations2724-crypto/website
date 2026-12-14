@@ -36,6 +36,8 @@ Create a MongoDB Atlas database and paste its connection string into `MONGODB_UR
 
 Copy the Cloud Name, API Key, and API Secret from the Cloudinary Console into the three `CLOUDINARY_*` fields in `.env`. The admin Product Images section uses Cloudinary to upload and remove product images. Keep the API Secret on the server only.
 
+Deleting a product or one of its images removes its MongoDB references and deletes its Cloudinary asset when no other product or collection uses it. Failed Cloudinary deletions are queued and retried. Collection image replacements and removals use the same cleanup flow. The admin Settings tab stores the contact email, WhatsApp destination, and Instagram handle in MongoDB; the Contact page links to WhatsApp without printing the number.
+
 ### Deployment
 
 Serve the Vite build through Express (`npm run build`, then `npm start`). Add the same settings as private environment variables in your hosting provider’s dashboard; do not upload `.env`. Set `NODE_ENV=production`, `MONGODB_URI`, `ADMIN_EMAIL`, a new `ADMIN_PASSWORD`, a long random `JWT_SECRET`, and all three Cloudinary values. Production admin cookies are secure, HTTP-only, and SameSite strict. The admin Connections tab shows whether the database is connected and Cloudinary credentials are present.

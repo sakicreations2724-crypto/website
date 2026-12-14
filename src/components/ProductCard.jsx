@@ -24,7 +24,11 @@ function ProductCard({ p }) {
     <article className="product-card">
       <Link to={`/product/${p.id}`}>
         <div className="product-image">
-          <img src={p.image} alt={p.name} loading="lazy" />
+          {p.image ? (
+            <img src={p.image} alt={p.name} loading="lazy" />
+          ) : (
+            <div className="product-image-empty">Image not added</div>
+          )}
           <span className="product-tag">
             {p.pricePending
               ? "PRICE PENDING"

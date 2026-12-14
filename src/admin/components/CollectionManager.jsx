@@ -62,9 +62,13 @@ function CollectionManager({ onSaved }) {
 
   function updateField(event) {
     const { name, value, checked, type } = event.target;
+    if (name === "image") setSelectedFile(null);
     setForm((current) => ({
       ...current,
       [name]: type === "checkbox" ? checked : value,
+      ...(name === "image" && value !== current.image
+        ? { imagePublicId: "" }
+        : {}),
     }));
   }
 
@@ -73,6 +77,7 @@ function CollectionManager({ onSaved }) {
     const formElement = event.currentTarget;
     setBusy(true);
     setError("");
+    let uploadedAsset;
     try {
       let image = form.image.trim();
       let imagePublicId = form.imagePublicId || "";
@@ -86,6 +91,7 @@ function CollectionManager({ onSaved }) {
         });
         const uploaded = await upload.json();
         if (!upload.ok) throw Error(uploaded.message || "Image upload failed.");
+        uploadedAsset = uploaded;
         image = uploaded.url;
         imagePublicId = uploaded.publicId;
       }
@@ -111,6 +117,8 @@ function CollectionManager({ onSaved }) {
       const result = await response.json();
       if (!response.ok)
         throw Error(result.message || "Could not save collection.");
+      if (result.cleanupWarnings?.length)
+        setError("Collection saved. Old image cleanup is queued and will retry automatically.");
 
       setFormOpen(false);
       setEditingId(null);
@@ -120,6 +128,12 @@ function CollectionManager({ onSaved }) {
       await load();
       await onSaved();
     } catch (saveError) {
+      if (uploadedAsset)
+        await fetch("/api/admin/upload", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(uploadedAsset),
+        }).catch(() => {});
       setError(saveError.message || "Could not save collection.");
     } finally {
       setBusy(false);
@@ -278,11 +292,27 @@ function CollectionManager({ onSaved }) {
             </label>
           </div>
           {(filePreview || form.image) && (
-            <img
-              className="collection-image-preview"
-              src={filePreview || form.image}
-              alt="Card preview"
-            />
+            <div className="collection-image-preview-wrap">
+              <img
+                className="collection-image-preview"
+                src={filePreview || form.image}
+                alt="Card preview"
+              />
+              <button
+                type="button"
+                className="collection-cancel"
+                onClick={() => {
+                  setForm((current) => ({
+                    ...current,
+                    image: "",
+                    imagePublicId: "",
+                  }));
+                  setSelectedFile(null);
+                }}
+              >
+                Remove image
+              </button>
+            </div>
           )}
           <div className="collection-form-actions">
             <button

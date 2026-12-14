@@ -67,9 +67,19 @@ const hamperSchema = new mongoose.Schema(
   { name: String, price: Number, available: { type: Boolean, default: true } },
   { timestamps: true },
 );
+const siteSettingsSchema = new mongoose.Schema(
+  {
+    key: { type: String, unique: true, required: true },
+    whatsappNumber: { type: String, default: "" },
+    contactEmail: { type: String, default: "hello@saki.in" },
+    instagramHandle: { type: String, default: "saki.bywomen" },
+  },
+  { timestamps: true },
+);
 
 export const Product = mongoose.model("Product", productSchema);
 export const Order = mongoose.model("Order", orderSchema);
 export const Admin = mongoose.model("Admin", adminSchema);
 export const Category = mongoose.model("Category", categorySchema);
 export const HamperItem = mongoose.model("HamperItem", hamperSchema);
+export const SiteSettings = mongoose.model("SiteSettings", siteSettingsSchema);

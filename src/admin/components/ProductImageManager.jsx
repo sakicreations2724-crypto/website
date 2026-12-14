@@ -9,7 +9,17 @@ function ProductImageManager({ products, reload }) {
     if (!selected && products.length)
       setSelected(products[0].id || products[0]._id);
   }, [products, selected]);
-  useEffect(() => setImages(product?.images || []), [selected, products]);
+  useEffect(
+    () =>
+      setImages(
+        product?.images?.length
+          ? product.images
+          : product?.image
+            ? [{ url: product.image, publicId: "" }]
+            : [],
+      ),
+    [selected, products],
+  );
   async function upload(e) {
     e.preventDefault();
     const file = e.currentTarget.elements.file.files[0];
@@ -30,8 +40,14 @@ function ProductImageManager({ products, reload }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ image: asset.url, images: next }),
         });
-      if (!r.ok)
+      if (!r.ok) {
+        await fetch("/api/admin/upload", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(asset),
+        });
         throw Error((await r.json()).message || "Product update failed.");
+      }
       setImages(next);
       reload();
     } catch (err) {
@@ -42,22 +58,26 @@ function ProductImageManager({ products, reload }) {
     }
   }
   async function remove(image) {
+    setBusy(true);
     try {
-      if (image.publicId)
-        await fetch(`/api/admin/upload/${encodeURIComponent(image.publicId)}`, {
+      const response = await fetch(
+        `/api/admin/products/${product.id || product._id}/images`,
+        {
           method: "DELETE",
-        });
-      const next = images.filter((x) => x !== image),
-        cover = next[0]?.url || product.image;
-      await fetch(`/api/admin/products/${product.id || product._id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ images: next, image: cover }),
-      });
-      setImages(next);
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(image),
+        },
+      );
+      const updated = await response.json();
+      if (!response.ok) throw Error(updated.message || "Could not remove image.");
+      if (updated.cleanupWarnings?.length)
+        alert("The image reference was removed. Cloudinary cleanup is queued and will retry automatically.");
+      setImages(updated.images || []);
       reload();
-    } catch {
-      alert("Could not remove that image.");
+    } catch (error) {
+      alert(error.message || "Could not remove that image.");
+    } finally {
+      setBusy(false);
     }
   }
   return (
@@ -82,7 +102,9 @@ function ProductImageManager({ products, reload }) {
         {images.map((image, i) => (
           <div key={image.publicId || image.url || i}>
             <img src={image.url} />
-            <button onClick={() => remove(image)}>Remove</button>
+            <button type="button" disabled={busy} onClick={() => remove(image)}>
+              {busy ? "Removing…" : "Remove"}
+            </button>
           </div>
         ))}
       </div>

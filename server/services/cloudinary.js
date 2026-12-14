@@ -26,5 +26,8 @@ export function uploadImage(buffer, folder = "saki/products") {
 }
 
 export function deleteProductImage(publicId) {
-  return cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+  return cloudinary.uploader.destroy(publicId, {
+    resource_type: "image",
+    invalidate: true,
+  });
 }

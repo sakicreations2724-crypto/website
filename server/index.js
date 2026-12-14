@@ -19,6 +19,7 @@ import {
   HamperItem,
   Order,
   Product,
+  SiteSettings,
 } from "./database/models.js";
 import { connectToDatabase, mongoose } from "./database/connection.js";
 import {
@@ -31,6 +32,11 @@ const app = express(),
   ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
   DATA = path.join(ROOT, "server", "data.json"),
   isProd = config.isProduction;
+const DEFAULT_CONTACT_SETTINGS = {
+  whatsappNumber: "",
+  contactEmail: "hello@saki.in",
+  instagramHandle: "saki.bywomen",
+};
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(
   cors({
@@ -59,6 +65,8 @@ let store = {
   admins: [],
   categories: [],
   hamperItems: [],
+  mediaDeletionQueue: [],
+  contactSettings: { ...DEFAULT_CONTACT_SETTINGS },
 };
 async function persist() {
   if (!dbOnline)
@@ -87,18 +95,28 @@ async function boot() {
         },
         { $set: { active: false } },
       );
-      for (const item of catalog)
-        await Product.updateOne(
-          { catalogId: item.id },
-          { $setOnInsert: { ...item, catalogId: item.id } },
+      const metadata = mongoose.connection.db.collection("app_metadata");
+      const catalogSeed = await metadata.findOne({ _id: "catalog-seed-v1" });
+      if (!catalogSeed) {
+        if (!(await Product.exists({})))
+          for (const item of catalog)
+            await Product.updateOne(
+              { catalogId: item.id },
+              { $setOnInsert: { ...item, catalogId: item.id } },
+              { upsert: true },
+            );
+        for (const category of defaultCategories)
+          await Category.updateOne(
+            { name: category.name },
+            { $setOnInsert: category },
+            { upsert: true },
+          );
+        await metadata.updateOne(
+          { _id: "catalog-seed-v1" },
+          { $setOnInsert: { completedAt: new Date() } },
           { upsert: true },
         );
-      for (const category of defaultCategories)
-        await Category.updateOne(
-          { name: category.name },
-          { $setOnInsert: category },
-          { upsert: true },
-        );
+      }
       const email = config.adminEmail.trim().toLowerCase(),
         password = config.adminPassword;
       if (!(await Admin.exists({ email })))
@@ -127,8 +145,15 @@ async function boot() {
         admins: [],
         categories: [],
         hamperItems: [],
+        mediaDeletionQueue: [],
+        contactSettings: { ...DEFAULT_CONTACT_SETTINGS },
       };
     }
+    store.contactSettings = {
+      ...DEFAULT_CONTACT_SETTINGS,
+      ...(store.contactSettings || {}),
+    };
+    store.mediaDeletionQueue = store.mediaDeletionQueue || [];
     store.products = store.products.filter(
       (p) =>
         !String(p.id || "").startsWith("seed-") &&
@@ -178,6 +203,17 @@ async function boot() {
       "Local development store active. Configure MONGODB_URI for MongoDB persistence.",
     );
   }
+  await retryPendingMediaDeletions().catch((error) =>
+    console.error("Could not retry pending media cleanup:", error.message),
+  );
+  const cleanupTimer = setInterval(
+    () =>
+      retryPendingMediaDeletions().catch((error) =>
+        console.error("Could not retry pending media cleanup:", error.message),
+      ),
+    5 * 60 * 1000,
+  );
+  cleanupTimer.unref();
 }
 function clean(x) {
   if (!x) return x;
@@ -194,6 +230,160 @@ async function saveLocalImage(file, collection) {
   const fileName = `${crypto.randomUUID()}${safeExtension}`;
   await fs.writeFile(path.join(uploadDirectory, fileName), file.buffer);
   return { url: `/uploads/${collection}/${fileName}`, publicId: "" };
+}
+function productMedia(product) {
+  return [
+    ...(product?.images || []),
+    ...(product?.image ? [{ url: product.image }] : []),
+  ];
+}
+function mediaKey(media) {
+  return media?.publicId || media?.url || "";
+}
+async function mediaIsReferenced(media) {
+  if (!media?.publicId && !media?.url) return false;
+  if (dbOnline) {
+    const productConditions = [];
+    const categoryConditions = [];
+    if (media.publicId) {
+      const escapedPublicId = media.publicId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const cloudinaryUrl = new RegExp(
+        `${escapedPublicId}(?:\\.[^/?#]+)?(?:$|[?#])`,
+      );
+      productConditions.push({ "images.publicId": media.publicId });
+      productConditions.push(
+        { image: cloudinaryUrl },
+        { "images.url": cloudinaryUrl },
+      );
+      categoryConditions.push({ imagePublicId: media.publicId });
+      categoryConditions.push({ image: cloudinaryUrl });
+    }
+    if (media.url) {
+      productConditions.push(
+        { image: media.url },
+        { "images.url": media.url },
+      );
+      categoryConditions.push({ image: media.url });
+    }
+    const [product, category] = await Promise.all([
+      productConditions.length
+        ? Product.exists({ $or: productConditions })
+        : null,
+      categoryConditions.length
+        ? Category.exists({ $or: categoryConditions })
+        : null,
+    ]);
+    return Boolean(product || category);
+  }
+  return [...store.products, ...store.categories].some((item) => {
+    const images = productMedia(item);
+    return images.some(
+      (image) =>
+        (media.publicId && image.publicId === media.publicId) ||
+        (media.publicId && item.imagePublicId === media.publicId) ||
+        (media.url && image.url === media.url),
+    );
+  });
+}
+async function deleteLocalUpload(url) {
+  if (
+    !url?.startsWith("/uploads/products/") &&
+    !url?.startsWith("/uploads/collections/")
+  )
+    return;
+  const uploadsRoot = path.resolve(ROOT, "public", "uploads") + path.sep;
+  const filePath = path.resolve(ROOT, "public", url.slice(1));
+  if (!filePath.startsWith(uploadsRoot)) return;
+  try {
+    await fs.unlink(filePath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+async function cleanupUnusedMedia(mediaItems, { queueOnFailure = true } = {}) {
+  const unique = new Map(
+    mediaItems
+      .filter((item) => item?.publicId || item?.url)
+      .map((item) => [mediaKey(item), item]),
+  );
+  const warnings = [];
+  for (const media of unique.values()) {
+    try {
+      if (await mediaIsReferenced(media)) continue;
+      if (media.publicId) {
+        if (!hasCloudinaryCredentials()) {
+          warnings.push(`Cloudinary is not configured for ${media.publicId}.`);
+          continue;
+        }
+        await deleteProductImage(media.publicId);
+      } else {
+        await deleteLocalUpload(media.url);
+      }
+    } catch (error) {
+      console.error("Could not remove an unused media asset:", error.message);
+      warnings.push(media.publicId || media.url);
+      if (queueOnFailure) {
+        const queued = {
+          key: mediaKey(media),
+          publicId: media.publicId || "",
+          url: media.url || "",
+          lastError: String(error.message || "Delete failed"),
+          updatedAt: new Date(),
+        };
+        if (dbOnline) {
+          await mongoose.connection.db
+            .collection("media_deletion_queue")
+            .updateOne(
+              { key: queued.key },
+              { $set: queued, $setOnInsert: { createdAt: new Date() } },
+              { upsert: true },
+            )
+            .catch((queueError) =>
+              console.error("Could not queue media cleanup:", queueError.message),
+            );
+        } else {
+          store.mediaDeletionQueue = store.mediaDeletionQueue || [];
+          const existing = store.mediaDeletionQueue.findIndex(
+            (item) => item.key === queued.key,
+          );
+          if (existing >= 0)
+            store.mediaDeletionQueue[existing] = queued;
+          else store.mediaDeletionQueue.push(queued);
+          await persist().catch((queueError) =>
+            console.error("Could not persist media cleanup:", queueError.message),
+          );
+        }
+      }
+    }
+  }
+  return warnings;
+}
+async function retryPendingMediaDeletions() {
+  const queue = dbOnline
+    ? mongoose.connection.db.collection("media_deletion_queue")
+    : null;
+  const pending = dbOnline
+    ? await queue.find({}).limit(50).toArray()
+    : (store.mediaDeletionQueue || []).slice(0, 50);
+  for (const media of pending) {
+    if (await mediaIsReferenced(media)) {
+      if (dbOnline) await queue.deleteOne({ _id: media._id });
+      else
+        store.mediaDeletionQueue = store.mediaDeletionQueue.filter(
+          (item) => item.key !== media.key,
+        );
+      continue;
+    }
+    const warnings = await cleanupUnusedMedia([media], { queueOnFailure: false });
+    if (!warnings.length) {
+      if (dbOnline) await queue.deleteOne({ _id: media._id });
+      else
+        store.mediaDeletionQueue = store.mediaDeletionQueue.filter(
+          (item) => item.key !== media.key,
+        );
+    }
+  }
+  if (!dbOnline && pending.length) await persist();
 }
 async function listProducts() {
   return dbOnline
@@ -216,6 +406,31 @@ async function listCategories({ includeHidden = false } = {}) {
     ...clean(category),
     active: category.active !== false,
   }));
+}
+function normalizeContactSettings(settings = {}) {
+  return {
+    whatsappNumber: String(settings.whatsappNumber || ""),
+    contactEmail: String(
+      settings.contactEmail ?? DEFAULT_CONTACT_SETTINGS.contactEmail,
+    ),
+    instagramHandle: String(
+      settings.instagramHandle ?? DEFAULT_CONTACT_SETTINGS.instagramHandle,
+    ).replace(/^@/, ""),
+  };
+}
+async function getContactSettings() {
+  if (!dbOnline) return normalizeContactSettings(store.contactSettings);
+  const settings = await SiteSettings.findOne({ key: "contact" }).lean();
+  return normalizeContactSettings(settings);
+}
+function publicContactSettings(settings) {
+  const normalized = normalizeContactSettings(settings);
+  const number = normalized.whatsappNumber.replace(/\D/g, "");
+  return {
+    whatsappLink: number ? `https://wa.me/${number}` : "",
+    contactEmail: normalized.contactEmail,
+    instagramHandle: normalized.instagramHandle,
+  };
 }
 const tokenSecret = () =>
   config.jwtSecret || "dev-only-change-this-secret-before-production-8d7c";
@@ -250,6 +465,53 @@ async function requireAdmin(req, res, next) {
 app.get("/api/health", (req, res) =>
   res.json({ ok: true, database: dbOnline ? "mongodb" : "development-json" }),
 );
+app.get("/api/contact-details", async (_req, res) => {
+  try {
+    res.json(publicContactSettings(await getContactSettings()));
+  } catch {
+    res.status(500).json({ message: "Unable to load contact details." });
+  }
+});
+app.get("/api/admin/contact-details", requireAdmin, async (_req, res) => {
+  try {
+    res.json(await getContactSettings());
+  } catch {
+    res.status(500).json({ message: "Unable to load contact settings." });
+  }
+});
+app.patch("/api/admin/contact-details", requireAdmin, async (req, res) => {
+  const whatsappNumber = String(req.body.whatsappNumber || "").replace(/\D/g, "");
+  const contactEmail = String(req.body.contactEmail || "").trim();
+  const instagramHandle = String(req.body.instagramHandle || "")
+    .trim()
+    .replace(/^@/, "");
+  if (whatsappNumber && (whatsappNumber.length < 7 || whatsappNumber.length > 15))
+    return res.status(400).json({ message: "Enter a valid WhatsApp number with country code." });
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail))
+    return res.status(400).json({ message: "Enter a valid contact email address." });
+  if (instagramHandle && !/^[\w.]{1,30}$/.test(instagramHandle))
+    return res.status(400).json({ message: "Enter a valid Instagram handle." });
+  const settings = {
+    whatsappNumber,
+    contactEmail,
+    instagramHandle,
+  };
+  try {
+    if (dbOnline) {
+      const saved = await SiteSettings.findOneAndUpdate(
+        { key: "contact" },
+        { $set: settings, $setOnInsert: { key: "contact" } },
+        { new: true, upsert: true, runValidators: true },
+      ).lean();
+      return res.json(normalizeContactSettings(saved));
+    }
+    store.contactSettings = settings;
+    await persist();
+    res.json(normalizeContactSettings(settings));
+  } catch {
+    res.status(500).json({ message: "Could not save contact settings." });
+  }
+});
 app.get("/api/categories", async (req, res) => {
   try {
     res.json(await listCategories());
@@ -551,13 +813,97 @@ app.patch("/api/admin/products/:id", requireAdmin, async (req, res) => {
   }
 });
 app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
-  if (dbOnline) await Product.findByIdAndDelete(req.params.id);
-  else {
-    store.products = store.products.filter((p) => p.id !== req.params.id);
-    await persist();
+  try {
+    let removed;
+    if (dbOnline) {
+      removed = await Product.findByIdAndDelete(req.params.id).lean();
+    } else {
+      const index = store.products.findIndex((p) => p.id === req.params.id);
+      if (index >= 0) removed = store.products.splice(index, 1)[0];
+      if (removed) await persist();
+    }
+    if (!removed) return res.status(404).json({ message: "Product not found." });
+    const cleanupWarnings = await cleanupUnusedMedia(productMedia(removed));
+    res.json({ ok: true, cleanupWarnings });
+  } catch (error) {
+    console.error("Product deletion failed:", error.message);
+    res.status(500).json({ message: "Could not delete the product." });
   }
-  res.json({ ok: true });
 });
+app.delete(
+  "/api/admin/products/:id/images",
+  requireAdmin,
+  async (req, res) => {
+    const requested = {
+      publicId: String(req.body.publicId || ""),
+      url: String(req.body.url || ""),
+    };
+    if (!requested.publicId && !requested.url)
+      return res.status(400).json({ message: "Choose an image to remove." });
+    try {
+      let product;
+      if (dbOnline) {
+        product = await Product.findById(req.params.id);
+        if (!product)
+          return res.status(404).json({ message: "Product not found." });
+        const current = productMedia(product);
+        const removed = current.find(
+          (image) =>
+            (requested.publicId && image.publicId === requested.publicId) ||
+            (requested.url && image.url === requested.url),
+        );
+        if (!removed)
+          return res.status(404).json({ message: "Product image not found." });
+        const images = (product.images || []).filter(
+          (image) =>
+            !(
+              (requested.publicId && image.publicId === requested.publicId) ||
+              (requested.url && image.url === requested.url)
+            ),
+        );
+        const image =
+          product.image === removed.url
+            ? images[0]?.url || ""
+            : product.image;
+        product.images = images;
+        product.image = image;
+        await product.save();
+        const cleanupWarnings = await cleanupUnusedMedia([removed]);
+        return res.json({
+          ...clean(product),
+          cleanupWarnings,
+        });
+      }
+
+      product = store.products.find((p) => p.id === req.params.id);
+      if (!product)
+        return res.status(404).json({ message: "Product not found." });
+      const current = productMedia(product);
+      const removed = current.find(
+        (image) =>
+          (requested.publicId && image.publicId === requested.publicId) ||
+          (requested.url && image.url === requested.url),
+      );
+      if (!removed)
+        return res.status(404).json({ message: "Product image not found." });
+      product.images = (product.images || []).filter(
+        (image) =>
+          !(
+            (requested.publicId && image.publicId === requested.publicId) ||
+            (requested.url && image.url === requested.url)
+          ),
+      );
+      if (product.image === removed.url)
+        product.image = product.images[0]?.url || "";
+      await persist();
+      const cleanupWarnings = await cleanupUnusedMedia([removed]);
+      res.json({ ...product, cleanupWarnings });
+    } catch (error) {
+      console.error("Product image deletion failed:", error.message);
+      res.status(500).json({ message: "Could not remove the product image." });
+    }
+  },
+);
 app.get("/api/admin/categories", requireAdmin, async (req, res) =>
   res.json(await listCategories({ includeHidden: true })),
 );
@@ -603,15 +949,32 @@ app.post("/api/admin/categories", requireAdmin, async (req, res) => {
   }
 });
 app.patch("/api/admin/categories/:id", requireAdmin, async (req, res) => {
-  if (dbOnline)
-    return res.json(
-      await Category.findByIdAndUpdate(req.params.id, req.body, { new: true }),
-    );
-  const x = store.categories.find((c) => c.id === req.params.id);
-  if (!x) return res.status(404).end();
-  Object.assign(x, req.body);
-  await persist();
-  res.json(x);
+  try {
+    let previous;
+    let updated;
+    if (dbOnline) {
+      previous = await Category.findById(req.params.id).lean();
+      if (!previous) return res.status(404).end();
+      updated = await Category.findByIdAndUpdate(req.params.id, req.body, {
+        new: true,
+        runValidators: true,
+      });
+    } else {
+      previous = store.categories.find((c) => c.id === req.params.id);
+      if (!previous) return res.status(404).end();
+      previous = { ...previous };
+      updated = store.categories.find((c) => c.id === req.params.id);
+      Object.assign(updated, req.body);
+      await persist();
+    }
+    const cleanupWarnings = await cleanupUnusedMedia([
+      { publicId: previous.imagePublicId, url: previous.image },
+    ]);
+    res.json({ ...clean(updated), cleanupWarnings });
+  } catch (error) {
+    console.error("Collection update failed:", error.message);
+    res.status(400).json({ message: "Could not update the collection." });
+  }
 });
 app.delete("/api/admin/categories/:id", requireAdmin, async (req, res) => {
   if (dbOnline)
@@ -717,11 +1080,36 @@ app.post(
     }
   },
 );
+app.delete("/api/admin/upload", requireAdmin, async (req, res) => {
+  const media = {
+    publicId: String(req.body.publicId || ""),
+    url: String(req.body.url || ""),
+  };
+  if (!media.publicId && !media.url)
+    return res.status(400).json({ message: "Choose an uploaded image to remove." });
+  try {
+    if (await mediaIsReferenced(media))
+      return res.status(409).json({
+        message: "This image is still used by a product or collection.",
+      });
+    const cleanupWarnings = await cleanupUnusedMedia([media]);
+    if (cleanupWarnings.length)
+      return res.status(502).json({ message: "The stored image could not be deleted." });
+    res.json({ ok: true });
+  } catch {
+    res.status(502).json({ message: "Image delete failed." });
+  }
+});
 app.delete("/api/admin/upload/:publicId(*)", requireAdmin, async (req, res) => {
   if (!hasCloudinaryCredentials())
     return res.status(503).json({ message: "Cloudinary is not configured." });
   try {
-    res.json(await deleteProductImage(req.params.publicId));
+    const publicId = req.params.publicId;
+    if (await mediaIsReferenced({ publicId }))
+      return res.status(409).json({
+        message: "This image is still used by a product or collection.",
+      });
+    res.json(await deleteProductImage(publicId));
   } catch {
     res.status(502).json({ message: "Image delete failed." });
   }
