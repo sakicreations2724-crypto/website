@@ -32,6 +32,7 @@ const orderSchema = new mongoose.Schema(
       {
         product: mongoose.Schema.Types.ObjectId,
         name: String,
+        image: String,
         variant: String,
         price: Number,
         quantity: Number,
@@ -40,6 +41,9 @@ const orderSchema = new mongoose.Schema(
       },
     ],
     total: Number,
+    orderDate: { type: Date, default: Date.now },
+    transactionId: { type: String, default: "" },
+    deliveryDate: { type: Date, default: null },
     paymentMethod: String,
     paymentStatus: { type: String, default: "Pending" },
     status: { type: String, default: "Pending" },

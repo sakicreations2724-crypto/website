@@ -24,6 +24,7 @@ function Checkout() {
       items = cart.map((p) => ({
         product: p.id,
         name: p.name,
+        image: p.image || p.images?.[0]?.url || "",
         variant: p.variant || "",
         quantity: p.qty,
         price: p.price,
@@ -34,7 +35,7 @@ function Checkout() {
       details = items
         .map(
           (p) =>
-            `• ${p.name}${p.variant ? ` (${p.variant})` : ""} × ${p.quantity} — ${money(p.price * p.quantity)}${p.personalMessage ? `\n  Note: ${p.personalMessage}` : ""}`,
+            `• ${p.name}${p.variant ? ` (${p.variant})` : ""} × ${p.quantity} — ${money(p.price * p.quantity)}${p.personalMessage ? `\n  Note: ${p.personalMessage}` : ""}${p.image ? `\n  Photo: ${p.image}` : ""}`,
         )
         .join("\n"),
       message = `Hello SAKI! I would like to place this order:\n\n${details}\n\nSubtotal: ${money(subtotal)}\nDelivery: Please confirm\nTotal: ${money(subtotal)}\n\nName: ${customer.name}\nPhone: ${customer.phone}\nAddress: ${address.line}, ${address.city} - ${address.pincode}`;

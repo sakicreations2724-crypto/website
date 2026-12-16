@@ -38,8 +38,15 @@ Copy the Cloud Name, API Key, and API Secret from the Cloudinary Console into th
 
 Deleting a product or one of its images removes its MongoDB references and deletes its Cloudinary asset when no other product or collection uses it. Failed Cloudinary deletions are queued and retried. Collection image replacements and removals use the same cleanup flow. The admin Settings tab stores the contact email, WhatsApp destination, and Instagram handle in MongoDB; the Contact page links to WhatsApp without printing the number.
 
-### Deployment
+### Deploy to Netlify
 
-Serve the Vite build through Express (`npm run build`, then `npm start`). Add the same settings as private environment variables in your hosting provider’s dashboard; do not upload `.env`. Set `NODE_ENV=production`, `MONGODB_URI`, `ADMIN_EMAIL`, a new `ADMIN_PASSWORD`, a long random `JWT_SECRET`, and all three Cloudinary values. Production admin cookies are secure, HTTP-only, and SameSite strict. The admin Connections tab shows whether the database is connected and Cloudinary credentials are present.
+The Netlify setup serves the Vite build from Netlify's CDN and runs the existing Express API as a small Netlify Server. The server entry is `netlify/server/index.mjs`; Netlify Server requires Node.js 24 or newer. SPA page routes are rewritten to the static `index.html`, while `/api/*` continues to reach Express.
+
+1. Create a Netlify site and choose the Free plan. The Netlify Free plan has a 300-credit monthly limit; usage is visible in the Netlify dashboard.
+2. In **Site configuration → Environment variables**, add `NODE_ENV=production`, `MONGODB_URI`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`. Set `CLIENT_ORIGIN` to the site's HTTPS URL if needed. Use a new strong admin password and a random JWT secret of at least 32 characters. Never upload `.env` or put secrets in `VITE_` variables.
+3. Deploy the project with Netlify CLI 27.17.0 or newer (`npx netlify-cli login`, `npx netlify-cli link`, then `npx netlify-cli deploy --build --prod`). The CLI opens a browser to authorize your Netlify account. Alternatively, connect a Git repository in Netlify and let it run `npm run build` with `dist` as the publish directory.
+4. Confirm the deployed site's storefront, `/api/health`, admin login, MongoDB connection, and a Cloudinary image upload. Production admin cookies are secure, HTTP-only, and SameSite strict. The admin Connections tab shows whether MongoDB and Cloudinary are configured.
+
+The server scales down after five minutes without requests. Its Cloudinary deletion retry behavior is the same as in the existing Express deployment.
 
 The project retains your previous `SAKI brand intro.mp4` as a backup. The landing page uses your replacement video, `public/SAKI brand intro (2).mp4`.

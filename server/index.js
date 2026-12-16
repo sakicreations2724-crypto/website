@@ -37,6 +37,8 @@ const DEFAULT_CONTACT_SETTINGS = {
   contactEmail: "hello@saki.in",
   instagramHandle: "saki.bywomen",
 };
+// Netlify terminates HTTPS and forwards requests through one proxy hop.
+app.set("trust proxy", 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(
   cors({
@@ -682,14 +684,23 @@ app.post("/api/orders", async (req, res) => {
       orderNumber: `SK${Date.now().toString().slice(-8)}`,
       customer,
       address,
-      items: items.map((i) => ({
-        ...i,
-        product:
-          dbOnline && mongoose.isValidObjectId(i.product)
-            ? i.product
-            : undefined,
-      })),
+      items: items.map((i) => {
+        const product = availableProducts.find(
+          (p) => p.id === i.product || p._id === i.product,
+        );
+        return {
+          ...i,
+          image: product?.image || product?.images?.[0]?.url || "",
+          product:
+            dbOnline && mongoose.isValidObjectId(i.product)
+              ? i.product
+              : undefined,
+        };
+      }),
       total,
+      orderDate: new Date(),
+      transactionId: "",
+      deliveryDate: null,
       paymentMethod: "WhatsApp",
       status: "Pending",
       paymentStatus: "Pending",
@@ -1010,28 +1021,84 @@ app.delete("/api/admin/hampers/:id", requireAdmin, async (req, res) => {
   res.json({ ok: true });
 });
 app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
-  const allowed = [
+  const allowedStatuses = [
     "Pending",
     "Processing",
     "Shipped",
     "Delivered",
     "Cancelled",
   ];
-  if (!allowed.includes(req.body.status))
-    return res.status(400).json({ message: "Invalid status." });
-  if (dbOnline) {
-    const o = await Order.findByIdAndUpdate(
-      req.params.id,
-      { status: req.body.status },
-      { new: true },
-    );
-    return o ? res.json(o) : res.status(404).end();
+  try {
+    const order = dbOnline
+      ? await Order.findById(req.params.id)
+      : store.orders.find((x) => x._id === req.params.id);
+    if (!order) return res.status(404).end();
+
+    const updates = {};
+    if (Object.hasOwn(req.body, "status")) {
+      if (!allowedStatuses.includes(req.body.status))
+        return res.status(400).json({ message: "Invalid status." });
+      updates.status = req.body.status;
+    }
+    for (const field of ["orderDate", "deliveryDate"]) {
+      if (!Object.hasOwn(req.body, field)) continue;
+      if (field === "deliveryDate" && !req.body[field]) {
+        updates[field] = null;
+        continue;
+      }
+      const parsed = new Date(req.body[field]);
+      if (!req.body[field] || Number.isNaN(parsed.getTime()))
+        return res.status(400).json({ message: `Enter a valid ${field === "orderDate" ? "order" : "delivery"} date.` });
+      updates[field] = parsed;
+    }
+    if (Object.hasOwn(req.body, "transactionId"))
+      updates.transactionId = String(req.body.transactionId || "").trim().slice(0, 100);
+
+    if (Object.hasOwn(req.body, "items")) {
+      if (!Array.isArray(req.body.items) || req.body.items.length !== order.items.length)
+        return res.status(400).json({ message: "Keep the same number of order items." });
+      updates.items = order.items.map((oldItem, index) => {
+        const next = req.body.items[index];
+        const quantity = Number(next.quantity);
+        const price = Number(next.price);
+        const name = String(next.name || "").trim();
+        if (!name || name.length > 160 || !Number.isInteger(quantity) || quantity < 1 || quantity > 99 || !Number.isFinite(price) || price < 0)
+          throw Error("Enter a product name, quantity from 1 to 99, and a valid price.");
+        return {
+          ...oldItem.toObject?.() ?? oldItem,
+          name,
+          variant: String(next.variant || "").trim().slice(0, 120),
+          quantity,
+          price,
+        };
+      });
+      updates.total = updates.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    }
+
+    if (dbOnline) {
+      if (updates.items) {
+        for (let i = 0; i < updates.items.length; i++) {
+          const oldItem = order.items[i];
+          if (!oldItem.product) continue;
+          const product = await Product.findById(oldItem.product);
+          if (!product || product.stockPending) continue;
+          const newStock = product.stock + oldItem.quantity - updates.items[i].quantity;
+          if (newStock < 0)
+            return res.status(409).json({ message: `Not enough stock to set ${product.name} to that quantity.` });
+          product.stock = newStock;
+          await product.save();
+        }
+      }
+      Object.assign(order, updates);
+      await order.save();
+      return res.json(clean(order));
+    }
+    Object.assign(order, updates);
+    await persist();
+    return res.json(order);
+  } catch (error) {
+    return res.status(400).json({ message: error.message || "Could not update the order." });
   }
-  const o = store.orders.find((x) => x._id === req.params.id);
-  if (!o) return res.status(404).end();
-  o.status = req.body.status;
-  await persist();
-  res.json(o);
 });
 app.patch("/api/admin/password", requireAdmin, async (req, res) => {
   const { currentPassword, newPassword } = req.body;
@@ -1112,6 +1179,14 @@ if (config.isProduction) {
     res.sendFile(path.join(ROOT, "dist", "index.html")),
   );
 }
-boot().then(() =>
-  app.listen(PORT, () => console.log(`SAKI server listening on ${PORT}`)),
-);
+
+export { app, boot };
+
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun)
+  boot().then(() =>
+    app.listen(PORT, () => console.log(`SAKI server listening on ${PORT}`)),
+  );

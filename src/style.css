@@ -1054,6 +1054,52 @@ img {
   background: white;
   font-size: 11px;
 }
+.order-edit {
+  padding: 0 5px 12px;
+  border-bottom: 1px solid #f1ede7;
+  font-size: 11px;
+}
+.order-edit summary {
+  width: fit-content;
+  color: var(--olive);
+  cursor: pointer;
+  padding: 5px 0;
+}
+.order-edit form {
+  display: grid;
+  gap: 13px;
+  padding: 10px 0 4px;
+}
+.order-edit-fields,
+.order-edit-item {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 10px;
+}
+.order-edit-items {
+  display: grid;
+  gap: 9px;
+}
+.order-edit-item {
+  padding: 9px;
+  background: #faf8f4;
+}
+.order-edit label {
+  display: grid;
+  gap: 4px;
+  color: #75695d;
+}
+.order-edit input,
+.order-edit select {
+  min-width: 0;
+  width: 100%;
+  padding: 7px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.order-edit .button {
+  justify-self: start;
+}
 .table-head {
   color: #8c8174;
   font-size: 10px;

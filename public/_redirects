@@ -1,0 +1,10 @@
+/shop                 /index.html  200
+/category/*           /index.html  200
+/product/*            /index.html  200
+/hamper-builder       /index.html  200
+/cart                 /index.html  200
+/checkout             /index.html  200
+/about                /index.html  200
+/contact              /index.html  200
+/admin                /index.html  200
+/admin/*              /index.html  200
