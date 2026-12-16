@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useShop, money } from "../shop/ShopContext.jsx";
 
+const ORDER_WHATSAPP_NUMBER = "919100770759";
+
 function Checkout() {
   const { cart } = useShop(),
     total = cart.reduce((n, p) => n + p.price * p.qty, 0);
@@ -49,7 +51,7 @@ function Checkout() {
       const result = await response.json();
       if (!response.ok)
         throw Error(result.message || "Could not save your order.");
-      const whatsapp = `https://wa.me/918919866952?text=${encodeURIComponent(`${message}\n\nOrder reference: ${result.orderNumber}`)}`;
+      const whatsapp = `https://wa.me/${ORDER_WHATSAPP_NUMBER}?text=${encodeURIComponent(`${message}\n\nOrder reference: ${result.orderNumber}`)}`;
       if (tab) tab.location.href = whatsapp;
       else window.location.href = whatsapp;
     } catch (err) {
@@ -125,7 +127,7 @@ function Checkout() {
               )}
             </button>
             <small className="checkout-note">
-              Your order details will be sent to SAKI at 8919866952. No online
+              Your order details will be sent to SAKI at 9100770759. No online
               payment is collected here.
             </small>
           </form>
